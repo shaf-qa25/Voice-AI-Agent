@@ -1,0 +1,30 @@
+[project]
+name = "shramii-voice-ai-agent"
+version = "0.1.0"
+description = "Shramii AI/ML Internship Assignment — Voice AI Agent with LangGraph, LangChain, pgvector RAG, PostgreSQL, and MongoDB"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.6.0",
+    "python-dotenv>=1.0.1",
+    "sqlalchemy>=2.0.36",
+    "psycopg[binary]>=3.2.3",
+    "pgvector>=0.3.6",
+    "pymongo>=4.10.1",
+    "langchain>=0.3.14",
+    "langchain-core>=0.3.29",
+    "langchain-google-genai>=2.0.7",
+    "langgraph>=0.2.62",
+    "langgraph-checkpoint-postgres>=3.3.0",
+    "psycopg-pool>=3.3.0",
+    "langsmith>=0.2.10",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
