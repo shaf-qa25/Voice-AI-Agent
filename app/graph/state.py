@@ -1,6 +1,24 @@
 from typing import Any, TypedDict
 
 
+class CallingGraphState(TypedDict, total=False):
+    """LangGraph TypedDict state contract for the v2 Calling Agent subgraph."""
+
+    call_id: str
+    customer_context: dict[str, Any]
+    booking_context: dict[str, Any]
+    conversation_status: str
+    retry_count: int
+    max_retries: int
+    dnc_requested: bool
+    dnc_reason: str | None
+    conversation_history: list[dict[str, Any]]
+    last_customer_response: dict[str, Any] | None
+    calling_decision: dict[str, Any] | None
+    requires_human_review: bool
+    reason: str | None
+
+
 class VoiceAgentState(TypedDict, total=False):
     """Shared typed state passed across all LangGraph workflow nodes."""
 

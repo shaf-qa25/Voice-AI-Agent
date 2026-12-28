@@ -1,5 +1,17 @@
 """Typed Pydantic schema exports for Shramii Voice AI Agent."""
 
+from app.schemas.calling import (
+    BookingContext,
+    CallIntent,
+    CallState,
+    CallingAction,
+    CallingDecisionResult,
+    CallingOutcome,
+    ConversationStatus,
+    CustomerContext,
+    CustomerResponse,
+    MessageReference,
+)
 from app.schemas.common import (
     AssignmentSource,
     ErrorResponse,
@@ -22,10 +34,20 @@ from app.schemas.system import (
 
 __all__ = [
     "AssignmentSource",
+    "BookingContext",
+    "CallIntent",
+    "CallState",
+    "CallingAction",
+    "CallingDecisionResult",
+    "CallingOutcome",
+    "ConversationStatus",
+    "CustomerContext",
+    "CustomerResponse",
     "DeepHealthResponse",
     "ErrorResponse",
     "Language",
     "LivenessResponse",
+    "MessageReference",
     "MongoSchemaCheck",
     "PaginatedResponse",
     "PaginationParams",
