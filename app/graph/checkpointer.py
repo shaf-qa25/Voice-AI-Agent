@@ -54,6 +54,11 @@ class PostgresCheckpointerManager:
             raise RuntimeError(f"Failed to initialize PostgresSaver ({type(exc).__name__}).") from None
 
     @property
+    def is_initialized(self) -> bool:
+        """Return True if the connection pool and PostgresSaver are already initialized."""
+        return self._saver is not None and self._pool is not None
+
+    @property
     def saver(self) -> PostgresSaver:
         if self._saver is None:
             return self.start()
@@ -70,6 +75,11 @@ class PostgresCheckpointerManager:
 
 
 _manager = PostgresCheckpointerManager()
+
+
+def is_checkpointer_initialized() -> bool:
+    """Return checkpointer initialization status without triggering lazy setup/DDL."""
+    return _manager.is_initialized
 
 
 def init_checkpointer() -> PostgresSaver:
