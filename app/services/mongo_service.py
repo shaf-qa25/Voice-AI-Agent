@@ -258,6 +258,60 @@ class MongoDocumentService:
             logger.warning("MongoDB extracted_details lookup skipped (%s).", type(exc).__name__)
             return []
 
+    def save_decision_log(
+        self,
+        *,
+        call_id: str,
+        decision_id: str,
+        visit_id: int,
+        customer_id: int,
+        payload: dict[str, Any],
+        timestamp: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        """Idempotently persist a v2 Decision Agent log in ``agent_decision_logs``.
+
+        Uses an upsert keyed on ``(call_id, decision_id)`` with ``$setOnInsert``
+        and ``agent_name='decision_agent_v2'``. For strong concurrency safety,
+        back this collection with a unique compound index on ``(call_id, decision_id)``.
+        """
+        clean_call_id = call_id.strip() if isinstance(call_id, str) else ""
+        if not clean_call_id:
+            raise ValueError("call_id must be a non-empty string.")
+        clean_decision_id = decision_id.strip() if isinstance(decision_id, str) else ""
+        if not clean_decision_id:
+            raise ValueError("decision_id must be a non-empty string.")
+        if isinstance(visit_id, bool) or not isinstance(visit_id, int) or visit_id <= 0:
+            raise ValueError("visit_id must be a positive integer.")
+        if isinstance(customer_id, bool) or not isinstance(customer_id, int) or customer_id <= 0:
+            raise ValueError("customer_id must be a positive integer.")
+
+        ts = timestamp or datetime.now(timezone.utc)
+        doc: dict[str, Any] = {
+            **dict(payload),
+            "call_id": clean_call_id,
+            "decision_id": clean_decision_id,
+            "visit_id": visit_id,
+            "customer_id": customer_id,
+            "agent_name": "decision_agent_v2",
+            "created_at": ts,
+        }
+
+        try:
+            result = get_agent_decision_logs_collection().update_one(
+                {"call_id": clean_call_id, "decision_id": clean_decision_id},
+                {"$setOnInsert": doc},
+                upsert=True,
+            )
+            return {
+                "call_id": clean_call_id,
+                "decision_id": clean_decision_id,
+                "inserted": result.upserted_id is not None,
+                "id": str(result.upserted_id) if result.upserted_id is not None else None,
+            }
+        except (PyMongoError, ValueError) as exc:
+            logger.warning("MongoDB save_decision_log skipped (%s).", type(exc).__name__)
+            return None
+
     def get_visit_decision_logs(self, visit_id: int, *, limit: int = 100) -> list[dict[str, Any]]:
         try:
             docs = (

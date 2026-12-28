@@ -3,7 +3,8 @@
 from datetime import date
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.db.models import CallResponse, Customer, FinalSchedule, Technician, Visit, WaitingListEntry
@@ -355,6 +356,213 @@ class PostgresDataService:
                 "visit_priority": visit.priority,
             }
             if updated_fields:
+                self.session.commit()
+        except Exception:
+            self.session.rollback()
+            raise
+
+        return result
+
+    def get_scheduling_context(self, target_date: date) -> dict[str, Any]:
+        """Load active technicians, occupied assigned slots, and waiting-list entries for a date."""
+        techs = list(
+            self.session.execute(
+                select(Technician).where(Technician.is_active.is_(True)).order_by(Technician.id.asc())
+            ).scalars().all()
+        )
+        schedules = list(
+            self.session.execute(
+                select(FinalSchedule).where(
+                    FinalSchedule.scheduled_date == target_date,
+                    FinalSchedule.status == "assigned",
+                )
+            ).scalars().all()
+        )
+        priority_rank = case((WaitingListEntry.priority == "urgent", 0), else_=1)
+        waitlist = list(
+            self.session.execute(
+                select(WaitingListEntry)
+                .where(
+                    WaitingListEntry.preferred_date == target_date,
+                    WaitingListEntry.status == "waiting",
+                )
+                .order_by(priority_rank, WaitingListEntry.created_at.asc(), WaitingListEntry.id.asc())
+            ).scalars().all()
+        )
+        return {
+            "technicians": [
+                {
+                    "technician_id": t.id,
+                    "name": t.name,
+                    "skills": [s.strip() for s in t.skills.split(",") if s.strip()],
+                    "available_slots": [s.strip() for s in t.available_slots.split(",") if s.strip()],
+                    "is_active": bool(t.is_active),
+                }
+                for t in techs
+            ],
+            "occupied_slots": [
+                {
+                    "visit_id": s.visit_id,
+                    "technician_id": s.technician_id,
+                    "scheduled_date": s.scheduled_date,
+                    "time_slot": s.time_slot,
+                    "status": s.status,
+                }
+                for s in schedules
+            ],
+            "waitlist_candidates": [
+                {
+                    "waiting_list_id": w.id,
+                    "customer_id": w.customer_id,
+                    "appliance_type": w.appliance_type,
+                    "preferred_date": w.preferred_date,
+                    "preferred_slot": w.preferred_slot,
+                    "priority": w.priority,
+                    "created_at": w.created_at,
+                }
+                for w in waitlist
+            ],
+        }
+
+    def persist_decision_outcome(
+        self,
+        *,
+        visit_id: int,
+        customer_id: int,
+        decision: str,
+        reason: str,
+        scheduled_date: date | None = None,
+        requested_slot: str | None = None,
+        assigned_slot: str | None = None,
+        technician_id: int | None = None,
+        assignment_source: str | None = None,
+        is_dnc: bool = False,
+        is_cancelled: bool = False,
+    ) -> dict[str, Any]:
+        """Atomically persist a v2 Decision Agent outcome using existing PostgreSQL models."""
+        clean_visit_id = _require_positive_int(visit_id, "visit_id")
+        clean_customer_id = _require_positive_int(customer_id, "customer_id")
+        allowed_decisions = {"schedule", "waitlist", "urgent_escalation", "human_review", "reject"}
+        if decision not in allowed_decisions:
+            raise ValueError(f"Invalid decision: {decision!r}.")
+
+        try:
+            visit = self.session.get(Visit, clean_visit_id)
+            if visit is None:
+                raise ValueError(f"Visit with id={clean_visit_id} not found.")
+            customer = self.session.get(Customer, clean_customer_id)
+            if customer is None:
+                raise ValueError(f"Customer with id={clean_customer_id} not found.")
+            if visit.customer_id != clean_customer_id:
+                raise ValueError("Visit does not belong to the specified customer_id.")
+
+            schedule_id: int | None = None
+            waitlist_id: int | None = None
+            conflict = False
+            already_assigned = False
+            duplicate_waitlist = False
+
+            if decision == "schedule":
+                if scheduled_date is None or not assigned_slot or technician_id is None:
+                    raise ValueError(
+                        "schedule decision requires scheduled_date, assigned_slot, and technician_id."
+                    )
+                clean_tech_id = _require_positive_int(technician_id, "technician_id")
+                existing_schedule = self.session.scalar(
+                    select(FinalSchedule).where(FinalSchedule.visit_id == clean_visit_id)
+                )
+                if existing_schedule is not None:
+                    already_assigned = True
+                    schedule_id = existing_schedule.id
+                else:
+                    source = assignment_source if assignment_source in ("initial", "rescheduled", "waiting_list") else "initial"
+                    schedule = FinalSchedule(
+                        visit_id=clean_visit_id,
+                        technician_id=clean_tech_id,
+                        customer_id=clean_customer_id,
+                        scheduled_date=scheduled_date,
+                        time_slot=assigned_slot,
+                        assignment_source=source,
+                        status="assigned",
+                        decision_reason=reason,
+                    )
+                    try:
+                        with self.session.begin_nested():
+                            self.session.add(schedule)
+                            self.session.flush()
+                        schedule_id = schedule.id
+                        visit.scheduled_date = scheduled_date
+                        visit.time_slot = assigned_slot
+                        visit.status = "rescheduled" if source == "rescheduled" else "confirmed"
+                    except IntegrityError:
+                        conflict = True
+
+            elif decision == "waitlist":
+                target_date = scheduled_date or visit.scheduled_date
+                target_slot = requested_slot or visit.time_slot
+                existing_wl = self.session.scalar(
+                    select(WaitingListEntry).where(
+                        WaitingListEntry.customer_id == clean_customer_id,
+                        WaitingListEntry.preferred_date == target_date,
+                        WaitingListEntry.preferred_slot == target_slot,
+                        WaitingListEntry.status == "waiting",
+                    )
+                )
+                if existing_wl is not None:
+                    duplicate_waitlist = True
+                    waitlist_id = existing_wl.id
+                else:
+                    wl_entry = WaitingListEntry(
+                        customer_id=clean_customer_id,
+                        appliance_type=visit.appliance_type,
+                        issue_description=visit.issue_description,
+                        preferred_date=target_date,
+                        preferred_slot=target_slot,
+                        priority=visit.priority,
+                        status="waiting",
+                    )
+                    self.session.add(wl_entry)
+                    self.session.flush()
+                    waitlist_id = wl_entry.id
+
+            elif decision == "urgent_escalation":
+                visit.priority = "urgent"
+                visit.status = "escalated"
+
+            elif decision == "human_review":
+                visit.status = "escalated"
+
+            elif decision == "reject":
+                if is_dnc:
+                    customer.do_not_call = True
+                    visit.status = "do_not_call"
+                elif is_cancelled:
+                    visit.status = "cancelled"
+                    existing_schedule = self.session.scalar(
+                        select(FinalSchedule).where(FinalSchedule.visit_id == clean_visit_id)
+                    )
+                    if existing_schedule is not None:
+                        self.session.delete(existing_schedule)
+
+            if not conflict:
+                self.session.flush()
+                self.session.refresh(visit)
+                self.session.refresh(customer)
+
+            result = {
+                "visit_id": visit.id,
+                "customer_id": customer.id,
+                "decision": decision,
+                "visit_status": visit.status,
+                "visit_priority": visit.priority,
+                "do_not_call": bool(customer.do_not_call),
+                "schedule_id": schedule_id,
+                "waitlist_entry_id": waitlist_id,
+                "already_assigned": already_assigned,
+                "duplicate_waitlist": duplicate_waitlist,
+                "conflict": conflict,
+            }
+            if not conflict:
                 self.session.commit()
         except Exception:
             self.session.rollback()
