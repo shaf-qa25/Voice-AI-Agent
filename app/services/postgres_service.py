@@ -1,11 +1,32 @@
 """Reusable read/query service for Neon PostgreSQL operational records."""
 
 from datetime import date
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
-from app.db.models import Customer, FinalSchedule, Technician, Visit, WaitingListEntry
+from app.db.models import CallResponse, Customer, FinalSchedule, Technician, Visit, WaitingListEntry
+
+_ALLOWED_CALL_RESPONSE_STATUSES: frozenset[str] = frozenset(
+    {
+        "confirmed",
+        "cancelled",
+        "reschedule_requested",
+        "invalid_input",
+        "no_answer",
+        "changed_mind",
+        "do_not_call",
+    }
+)
+_ESCALATION_ELIGIBLE_RESPONSES: frozenset[str] = frozenset({"no_answer", "invalid_input"})
+_MAX_DTMF_LENGTH = 10
+
+
+def _require_positive_int(value: object, field_name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{field_name} must be a positive integer.")
+    return value
 
 
 class PostgresDataService:
@@ -124,3 +145,138 @@ class PostgresDataService:
                 self.session.execute(select(func.count(FinalSchedule.id))).scalar_one() or 0
             ),
         }
+
+    def get_visit_call_context(self, visit_id: int) -> dict[str, Any] | None:
+        """Load customer and booking context needed by the Calling Agent for a visit."""
+        clean_visit_id = _require_positive_int(visit_id, "visit_id")
+        stmt = select(Visit).options(joinedload(Visit.customer)).where(Visit.id == clean_visit_id)
+        visit = self.session.execute(stmt).scalar_one_or_none()
+        if visit is None or visit.customer is None:
+            return None
+
+        customer = visit.customer
+        return {
+            "customer": {
+                "id": customer.id,
+                "name": customer.name,
+                "phone": customer.phone,
+                "preferred_language": customer.preferred_language,
+                "do_not_call": bool(customer.do_not_call),
+            },
+            "booking": {
+                "id": visit.id,
+                "booking_date": visit.scheduled_date,
+                "current_status": visit.status,
+                "assigned_slot": visit.time_slot,
+                "appliance_type": visit.appliance_type,
+                "priority": visit.priority,
+            },
+        }
+
+    def record_calling_outcome(
+        self,
+        *,
+        visit_id: int,
+        customer_id: int,
+        response_status: str,
+        attempt_number: int,
+        visit_status: str | None = None,
+        dtmf_input: str | None = None,
+        raw_message: str | None = None,
+        do_not_call: bool = False,
+    ) -> dict[str, Any]:
+        """Atomically persist a Calling Agent outcome in PostgreSQL.
+
+        Follows existing schema constraints without adding columns or enum values:
+        - ``reschedule_requested`` records ``CallResponse`` without changing ``visits.status``.
+        - ``changed_mind`` updates ``visits.status`` to ``cancelled`` only when currently ``confirmed``.
+        - ``visit_status`` only allows ``"escalated"`` as an explicit override for
+          ``"no_answer"`` or ``"invalid_input"``.
+        - ``dtmf_input`` longer than 10 characters is rejected (never truncated).
+        - ``customer.do_not_call`` is only ever transitioned to ``True``.
+        """
+        clean_visit_id = _require_positive_int(visit_id, "visit_id")
+        clean_customer_id = _require_positive_int(customer_id, "customer_id")
+        clean_attempt = _require_positive_int(attempt_number, "attempt_number")
+
+        if response_status not in _ALLOWED_CALL_RESPONSE_STATUSES:
+            raise ValueError(f"Invalid response_status: {response_status!r}.")
+
+        if dtmf_input is not None:
+            if not isinstance(dtmf_input, str):
+                raise ValueError("dtmf_input must be a string or None.")
+            if len(dtmf_input) > _MAX_DTMF_LENGTH:
+                raise ValueError(f"dtmf_input must not exceed {_MAX_DTMF_LENGTH} characters.")
+
+        if visit_status is not None:
+            if visit_status != "escalated":
+                raise ValueError("Only visit_status='escalated' is allowed as an explicit override.")
+            if response_status not in _ESCALATION_ELIGIBLE_RESPONSES:
+                raise ValueError(
+                    "visit_status='escalated' is only valid for 'no_answer' or 'invalid_input'."
+                )
+
+        if not isinstance(do_not_call, bool):
+            raise ValueError("do_not_call must be a boolean.")
+
+        try:
+            visit = self.session.get(Visit, clean_visit_id)
+            if visit is None:
+                raise ValueError(f"Visit with id={clean_visit_id} not found.")
+            customer = self.session.get(Customer, clean_customer_id)
+            if customer is None:
+                raise ValueError(f"Customer with id={clean_customer_id} not found.")
+            if visit.customer_id != clean_customer_id:
+                raise ValueError("Visit does not belong to the specified customer_id.")
+
+            record = CallResponse(
+                visit_id=clean_visit_id,
+                customer_id=clean_customer_id,
+                attempt_number=clean_attempt,
+                dtmf_input=dtmf_input,
+                response_status=response_status,
+                raw_message=raw_message,
+            )
+            self.session.add(record)
+
+            if response_status == "confirmed":
+                visit.status = "confirmed"
+            elif response_status == "cancelled":
+                visit.status = "cancelled"
+            elif response_status == "reschedule_requested":
+                # Keep existing visit.status until a new slot is allocated and confirmed.
+                pass
+            elif response_status == "changed_mind":
+                if visit.status == "confirmed":
+                    visit.status = "cancelled"
+            elif response_status == "no_answer":
+                visit.status = "escalated" if visit_status == "escalated" else "no_answer"
+            elif response_status == "invalid_input":
+                if visit_status == "escalated":
+                    visit.status = "escalated"
+            elif response_status == "do_not_call":
+                visit.status = "do_not_call"
+
+            if do_not_call or response_status == "do_not_call":
+                customer.do_not_call = True
+
+            self.session.flush()
+            self.session.refresh(record)
+            self.session.refresh(visit)
+            self.session.refresh(customer)
+
+            result = {
+                "call_response_id": record.id,
+                "visit_id": visit.id,
+                "customer_id": customer.id,
+                "visit_status": visit.status,
+                "response_status": record.response_status,
+                "do_not_call": bool(customer.do_not_call),
+                "attempt_number": record.attempt_number,
+            }
+            self.session.commit()
+        except Exception:
+            self.session.rollback()
+            raise
+
+        return result
