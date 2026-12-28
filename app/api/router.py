@@ -11,6 +11,7 @@ from app.api import (
     visits,
     waiting_list,
     workflow,
+    workflow_v2,
 )
 from app.schemas.system import DeepHealthResponse
 from app.services.health import check_system_health
@@ -22,6 +23,7 @@ api_router.include_router(visits.router)
 api_router.include_router(technicians.router)
 api_router.include_router(waiting_list.router)
 api_router.include_router(workflow.router)
+api_router.include_router(workflow_v2.router)
 api_router.include_router(schedule.router)
 api_router.include_router(rag.router)
 api_router.include_router(human_review.router)
