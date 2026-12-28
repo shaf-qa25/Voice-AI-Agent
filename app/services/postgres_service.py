@@ -280,3 +280,84 @@ class PostgresDataService:
             raise
 
         return result
+
+    def update_visit_details(
+        self,
+        *,
+        visit_id: int,
+        customer_id: int,
+        appliance_type: str | None = None,
+        appliance_problem: str | None = None,
+        address_landmark: str | None = None,
+        urgency_flag: bool = False,
+        escalate: bool = False,
+    ) -> dict[str, Any]:
+        """Atomically persist confirmed Detail Agent factual updates in PostgreSQL.
+
+        Never touches ``scheduled_date``, ``time_slot``, ``customers.address``,
+        ``customers.do_not_call``, or technician assignments. Never overwrites
+        existing values with ``None`` or blank strings, and never downgrades
+        ``visits.priority`` from ``'urgent'``.
+        """
+        clean_visit_id = _require_positive_int(visit_id, "visit_id")
+        clean_customer_id = _require_positive_int(customer_id, "customer_id")
+        if not isinstance(urgency_flag, bool):
+            raise ValueError("urgency_flag must be a boolean.")
+        if not isinstance(escalate, bool):
+            raise ValueError("escalate must be a boolean.")
+
+        clean_appliance = appliance_type.strip() if isinstance(appliance_type, str) and appliance_type.strip() else None
+        clean_problem = appliance_problem.strip() if isinstance(appliance_problem, str) and appliance_problem.strip() else None
+        clean_landmark = address_landmark.strip() if isinstance(address_landmark, str) and address_landmark.strip() else None
+
+        if clean_appliance is not None and len(clean_appliance) > 80:
+            raise ValueError("appliance_type must not exceed 80 characters.")
+        if clean_landmark is not None and len(clean_landmark) > 255:
+            raise ValueError("address_landmark must not exceed 255 characters.")
+
+        try:
+            visit = self.session.get(Visit, clean_visit_id)
+            if visit is None:
+                raise ValueError(f"Visit with id={clean_visit_id} not found.")
+            customer = self.session.get(Customer, clean_customer_id)
+            if customer is None:
+                raise ValueError(f"Customer with id={clean_customer_id} not found.")
+            if visit.customer_id != clean_customer_id:
+                raise ValueError("Visit does not belong to the specified customer_id.")
+
+            updated_fields: list[str] = []
+            if clean_appliance is not None:
+                visit.appliance_type = clean_appliance
+                updated_fields.append("visits.appliance_type")
+            if clean_problem is not None:
+                visit.issue_description = clean_problem
+                updated_fields.append("visits.issue_description")
+            if clean_landmark is not None:
+                customer.landmark = clean_landmark
+                updated_fields.append("customers.landmark")
+            if urgency_flag:
+                visit.priority = "urgent"
+                updated_fields.append("visits.priority")
+            if escalate:
+                visit.status = "escalated"
+                updated_fields.append("visits.status")
+
+            if updated_fields:
+                self.session.flush()
+                self.session.refresh(visit)
+                self.session.refresh(customer)
+
+            result = {
+                "visit_id": visit.id,
+                "customer_id": customer.id,
+                "updated_fields": updated_fields,
+                "visit_status": visit.status,
+                "visit_priority": visit.priority,
+            }
+            if updated_fields:
+                self.session.commit()
+        except Exception:
+            self.session.rollback()
+            raise
+
+        return result

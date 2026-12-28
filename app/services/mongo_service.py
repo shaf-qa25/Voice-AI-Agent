@@ -167,6 +167,84 @@ class MongoDocumentService:
             logger.warning("MongoDB transcript lookup skipped (%s).", type(exc).__name__)
             return []
 
+    def save_detail_snapshot(
+        self,
+        *,
+        call_id: str,
+        snapshot_id: str,
+        visit_id: int,
+        customer_id: int,
+        turn_number: int,
+        payload: dict[str, Any],
+        timestamp: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        """Idempotently save a v2 Detail Agent snapshot in ``extracted_details``.
+
+        Uses an upsert keyed on ``(call_id, snapshot_id)`` with ``$setOnInsert``
+        so duplicate deliveries never overwrite or duplicate records. For strong
+        idempotency under concurrent writers, back this collection with a unique
+        compound index on ``(call_id, snapshot_id)``.
+        """
+        clean_call_id = call_id.strip() if isinstance(call_id, str) else ""
+        if not clean_call_id:
+            raise ValueError("call_id must be a non-empty string.")
+        clean_snapshot_id = snapshot_id.strip() if isinstance(snapshot_id, str) else ""
+        if not clean_snapshot_id:
+            raise ValueError("snapshot_id must be a non-empty string.")
+        if isinstance(visit_id, bool) or not isinstance(visit_id, int) or visit_id <= 0:
+            raise ValueError("visit_id must be a positive integer.")
+        if isinstance(customer_id, bool) or not isinstance(customer_id, int) or customer_id <= 0:
+            raise ValueError("customer_id must be a positive integer.")
+        if isinstance(turn_number, bool) or not isinstance(turn_number, int) or turn_number <= 0:
+            raise ValueError("turn_number must be a positive integer.")
+
+        ts = timestamp or datetime.now(timezone.utc)
+        doc: dict[str, Any] = {
+            **dict(payload),
+            "call_id": clean_call_id,
+            "snapshot_id": clean_snapshot_id,
+            "visit_id": visit_id,
+            "customer_id": customer_id,
+            "turn_number": turn_number,
+            "agent_name": "detail_agent_v2",
+            "created_at": ts,
+        }
+
+        try:
+            result = get_extracted_details_collection().update_one(
+                {"call_id": clean_call_id, "snapshot_id": clean_snapshot_id},
+                {"$setOnInsert": doc},
+                upsert=True,
+            )
+            return {
+                "call_id": clean_call_id,
+                "snapshot_id": clean_snapshot_id,
+                "inserted": result.upserted_id is not None,
+                "id": str(result.upserted_id) if result.upserted_id is not None else None,
+            }
+        except (PyMongoError, ValueError) as exc:
+            logger.warning("MongoDB save_detail_snapshot skipped (%s).", type(exc).__name__)
+            return None
+
+    def get_latest_detail_snapshot(self, call_id: str) -> dict[str, Any] | None:
+        """Return the latest v2 Detail Agent snapshot for ``call_id`` (ignores legacy v1)."""
+        clean_call_id = call_id.strip() if isinstance(call_id, str) else ""
+        if not clean_call_id:
+            raise ValueError("call_id must be a non-empty string.")
+
+        try:
+            doc = (
+                get_extracted_details_collection()
+                .find_one(
+                    {"call_id": clean_call_id, "agent_name": "detail_agent_v2"},
+                    sort=[("turn_number", DESCENDING), ("created_at", DESCENDING)],
+                )
+            )
+            return _serialize_doc(doc) if isinstance(doc, dict) else None
+        except (PyMongoError, ValueError) as exc:
+            logger.warning("MongoDB latest detail snapshot lookup skipped (%s).", type(exc).__name__)
+            return None
+
     def get_visit_extracted_details(self, visit_id: int, *, limit: int = 50) -> list[dict[str, Any]]:
         try:
             docs = (

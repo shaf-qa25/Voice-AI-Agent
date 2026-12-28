@@ -8,6 +8,7 @@ from app.services.calling_memory import (
 )
 from app.services.calling_service import CallingService
 from app.services.detail_extractor import detect_safety_hazard, extract_detail_observations
+from app.services.detail_memory import DetailMemoryService, DetailTurnPersistenceResult
 from app.services.detail_service import DetailService
 from app.services.health import check_system_health
 from app.services.mongo_service import MongoDocumentService
@@ -17,7 +18,9 @@ __all__ = [
     "CallingMemoryService",
     "CallingService",
     "CallingTurnPersistenceResult",
+    "DetailMemoryService",
     "DetailService",
+    "DetailTurnPersistenceResult",
     "MongoDocumentService",
     "PostgresDataService",
     "check_system_health",
