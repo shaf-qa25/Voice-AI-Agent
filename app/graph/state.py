@@ -42,6 +42,21 @@ class DetailGraphState(TypedDict, total=False):
     handoff_payload: dict[str, Any] | None
 
 
+class DecisionGraphState(TypedDict, total=False):
+    """LangGraph TypedDict state contract for the v2 Decision Agent subgraph."""
+
+    call_id: str
+    booking_context: dict[str, Any]
+    customer_dnc: bool
+    calling_decision: dict[str, Any] | None
+    detail_handoff: dict[str, Any] | None
+    detail_urgency: dict[str, Any] | None
+    decision_result: dict[str, Any] | None
+    decision_type: str | None
+    requires_human_review: bool
+    decision_reason: str | None
+
+
 class VoiceAgentState(TypedDict, total=False):
     """Shared typed state passed across all LangGraph workflow nodes."""
 
