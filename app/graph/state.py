@@ -57,6 +57,45 @@ class DecisionGraphState(TypedDict, total=False):
     decision_reason: str | None
 
 
+class VoiceAgentV2State(TypedDict, total=False):
+    """Shared LangGraph state connecting B1 Calling, B2 Detail, and B3 Decision services."""
+
+    # Session & turn identifiers
+    call_id: str
+    visit_id: int
+    reference_date: str
+    max_retries: int
+    max_detail_turns: int
+
+    # Current turn inputs
+    raw_message: str | None
+    dtmf_input: str | None
+    no_answer: bool
+    message_id: str | None
+
+    # Control flow & safety flags
+    current_stage: str  # calling | detail | decision | human_escalation | done
+    status: str  # awaiting_input | awaiting_retry | completed | escalated_human | stopped_dnc
+    awaiting_customer_input: bool
+    dnc_requested: bool
+    urgency_flag: bool
+    requires_human_review: bool
+    escalation_reason: str | None
+
+    # Serialized B1/B2/B3 payloads (JSON-safe for checkpointers)
+    calling_state: dict[str, Any] | None
+    calling_result: dict[str, Any] | None
+    detail_state: dict[str, Any] | None
+    detail_result: dict[str, Any] | None
+    detail_handoff: dict[str, Any] | None
+    detail_urgency: dict[str, Any] | None
+    decision_result: dict[str, Any] | None
+
+    # Warnings & user-facing reply
+    warnings: list[str]
+    response_message: str
+
+
 class VoiceAgentState(TypedDict, total=False):
     """Shared typed state passed across all LangGraph workflow nodes."""
 
