@@ -3,11 +3,14 @@ import {
   AlertTriangle,
   Bot,
   Loader2,
+  Mic,
   PhoneOff,
+  Play,
   RotateCcw,
   Send,
   ShieldAlert,
   User,
+  Volume2,
   Wifi,
   WifiOff,
 } from "lucide-react";
@@ -18,6 +21,7 @@ import type {
   WorkflowV2TurnRequest,
   WorkflowV2TurnResponse,
 } from "../../types/workflow";
+import { VoiceControls } from "./VoiceControls";
 
 const STORAGE_SESSION_KEY = "shramii_v2_session_id";
 const STORAGE_VISIT_KEY = "shramii_v2_visit_id";
@@ -121,10 +125,63 @@ export function VoiceAgentTester() {
   const [entries, setEntries] = useState<ConversationEntry[]>([]);
   const [latestResponse, setLatestResponse] = useState<WorkflowV2TurnResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
+  const [voiceProcessing, setVoiceProcessing] = useState<boolean>(false);
+  const [isSpeaking, setIsSpeaking] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
   const turnCounterRef = useRef<number>(0);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
+
+  const stopPlayback = () => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.src = "";
+      audioRef.current = null;
+    }
+    if (audioUrlRef.current) {
+      URL.revokeObjectURL(audioUrlRef.current);
+      audioUrlRef.current = null;
+    }
+    setIsSpeaking(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      stopPlayback();
+    };
+  }, []);
+
+  const playBase64Audio = (base64: string, contentType: string) => {
+    stopPlayback();
+    try {
+      const binary = atob(base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      const blob = new Blob([bytes], { type: contentType || "audio/wav" });
+      const url = URL.createObjectURL(blob);
+      audioUrlRef.current = url;
+
+      const player = new Audio(url);
+      audioRef.current = player;
+
+      player.onended = () => stopPlayback();
+      player.onerror = () => {
+        stopPlayback();
+        setError("Could not play the voice reply. The text response is shown above.");
+      };
+
+      setIsSpeaking(true);
+      void player.play().catch(() => {
+        stopPlayback();
+      });
+    } catch {
+      stopPlayback();
+    }
+  };
 
   useEffect(() => {
     try {
@@ -171,12 +228,98 @@ export function VoiceAgentTester() {
   }, []);
 
   const handleResetConversation = () => {
+    stopPlayback();
     setSessionId(createSessionId());
     setEntries([]);
     setLatestResponse(null);
     setError(null);
     setRawMessage("");
     turnCounterRef.current = 0;
+  };
+
+  const handleVoiceAudio = async (audioBlob: Blob, filename: string) => {
+    if (loading || voiceProcessing) return;
+    stopPlayback();
+    setError(null);
+    setVoiceProcessing(true);
+
+    const nextTurn = turnCounterRef.current + 1;
+    turnCounterRef.current = nextTurn;
+
+    try {
+      const data = await workflowApi.runVoiceTurn({
+        audioBlob,
+        filename,
+        sessionId,
+        visitId: selectedVisitId,
+      });
+
+      const wf = data.workflow_response;
+      setLatestResponse(wf);
+      setBackendStatus("online");
+
+      const agentAudio =
+        data.tts_available && data.audio
+          ? { base64: data.audio.audio_base64, contentType: data.audio.content_type }
+          : null;
+
+      setEntries((prev) => [
+        ...prev,
+        {
+          id: `vc-${nextTurn}-${Date.now()}`,
+          turnNumber: nextTurn,
+          role: "customer",
+          label: "You (Voice)",
+          message: data.transcript,
+          timestamp: nowTime(),
+          meta: { viaVoice: true },
+        },
+        {
+          id: `va-${nextTurn}-${Date.now()}`,
+          turnNumber: nextTurn,
+          role: "agent",
+          label: "Shramii AI",
+          message: wf.response_message || "Your request has been processed.",
+          timestamp: nowTime(),
+          audio: agentAudio,
+          meta: {
+            stage: wf.current_stage,
+            status: wf.status,
+            decision: wf.decision_result?.decision
+              ? String(wf.decision_result.decision)
+              : null,
+          },
+        },
+      ]);
+
+      if (agentAudio) {
+        playBase64Audio(agentAudio.base64, agentAudio.contentType);
+      }
+    } catch (err) {
+      const message =
+        err instanceof ApiError && err.status === 0
+          ? "Could not connect to Shramii right now. Please make sure the service is running."
+          : err instanceof Error
+          ? err.message
+          : "Voice processing failed. You can still type your message below.";
+      setError(message);
+      if (err instanceof ApiError && err.status === 0) {
+        setBackendStatus("offline");
+      }
+      setEntries((prev) => [
+        ...prev,
+        {
+          id: `verr-${nextTurn}-${Date.now()}`,
+          turnNumber: nextTurn,
+          role: "system",
+          label: "Voice unavailable",
+          message,
+          timestamp: nowTime(),
+        },
+      ]);
+    } finally {
+      setVoiceProcessing(false);
+    }
   };
 
   const sendTurn = async (options: {
@@ -434,6 +577,7 @@ export function VoiceAgentTester() {
                         }`}
                       >
                         <div className="mb-1 flex items-center gap-2 text-[11px] font-bold opacity-75">
+                          {entry.meta?.viaVoice && <Mic className="h-3 w-3" />}
                           <span>{entry.label}</span>
                           <span>•</span>
                           <span>{entry.timestamp}</span>
@@ -441,6 +585,22 @@ export function VoiceAgentTester() {
                         <p className="whitespace-pre-wrap text-sm leading-relaxed">
                           {entry.message}
                         </p>
+                        {isAgent && entry.audio && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              playBase64Audio(entry.audio!.base64, entry.audio!.contentType)
+                            }
+                            className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1 text-[11px] font-bold text-[#111111] ring-1 ring-[#111111]/10 transition hover:bg-[#C8FF18]"
+                          >
+                            {isSpeaking ? (
+                              <Volume2 className="h-3 w-3 text-[#8337ED]" />
+                            ) : (
+                              <Play className="h-3 w-3" />
+                            )}
+                            Play reply
+                          </button>
+                        )}
                       </div>
                       {entry.role === "customer" && (
                         <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#C8FF18] text-[#111111]">
@@ -452,13 +612,13 @@ export function VoiceAgentTester() {
                 })
               )}
 
-              {loading && (
+              {(loading || voiceProcessing) && (
                 <div className="flex items-center gap-3">
                   <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#111111] text-[#C8FF18]">
                     <Loader2 className="h-4 w-4 animate-spin" />
                   </div>
                   <div className="rounded-2xl bg-[#F7F6F3] px-4 py-2.5 text-sm font-medium text-[#57534E]">
-                    Shramii is replying...
+                    {voiceProcessing ? "Transcribing & replying..." : "Shramii is replying..."}
                   </div>
                 </div>
               )}
@@ -501,19 +661,27 @@ export function VoiceAgentTester() {
                 </button>
               </div>
 
-              <form onSubmit={handleSubmitText} className="flex flex-col gap-2.5 sm:flex-row">
+              <form onSubmit={handleSubmitText} className="flex flex-wrap items-center gap-2.5 sm:flex-nowrap">
+                <VoiceControls
+                  disabled={loading}
+                  isProcessing={voiceProcessing}
+                  isSpeaking={isSpeaking}
+                  onAudioRecorded={(blob, filename) => void handleVoiceAudio(blob, filename)}
+                  onStopPlayback={stopPlayback}
+                  onError={(msg) => setError(msg)}
+                />
                 <input
                   type="text"
                   value={rawMessage}
                   onChange={(e) => setRawMessage(e.target.value)}
-                  disabled={loading}
-                  placeholder="Type in English, Hindi, or Hinglish..."
-                  className="flex-1 rounded-full border border-[#111111]/15 bg-white px-5 py-3 text-sm font-medium text-[#111111] outline-none placeholder:text-[#57534E]/70 focus:border-[#3158F5] disabled:opacity-60"
+                  disabled={loading || voiceProcessing}
+                  placeholder="Type or tap mic for Hindi, English, or Hinglish..."
+                  className="min-w-0 flex-1 rounded-full border border-[#111111]/15 bg-white px-5 py-3 text-sm font-medium text-[#111111] outline-none placeholder:text-[#57534E]/70 focus:border-[#3158F5] disabled:opacity-60"
                 />
                 <button
                   type="submit"
-                  disabled={loading}
-                  className="inline-flex items-center justify-center gap-2 rounded-full bg-[#111111] px-6 py-3 text-sm font-bold text-white transition hover:bg-[#3158F5] disabled:opacity-50"
+                  disabled={loading || voiceProcessing}
+                  className="inline-flex shrink-0 items-center justify-center gap-2 rounded-full bg-[#111111] px-6 py-3 text-sm font-bold text-white transition hover:bg-[#3158F5] disabled:opacity-50"
                 >
                   {loading ? (
                     <Loader2 className="h-4 w-4 animate-spin" />

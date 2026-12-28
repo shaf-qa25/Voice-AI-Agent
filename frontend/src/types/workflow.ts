@@ -99,6 +99,22 @@ export interface VisitSummary {
   } | null;
 }
 
+export interface TtsAudioResponse {
+  audio_base64: string;
+  content_type: string;
+  provider: "sarvam" | "browser_fallback";
+  warnings: string[];
+}
+
+export interface VoiceTurnResponse {
+  transcript: string;
+  language_code: string;
+  workflow_response: WorkflowV2TurnResponse;
+  audio: TtsAudioResponse | null;
+  tts_available: boolean;
+  warnings: string[];
+}
+
 export interface ConversationEntry {
   id: string;
   turnNumber: number;
@@ -106,11 +122,16 @@ export interface ConversationEntry {
   label: string;
   message: string;
   timestamp: string;
+  audio?: {
+    base64: string;
+    contentType: string;
+  } | null;
   meta?: {
     dtmf?: string | null;
     noAnswer?: boolean;
     stage?: string;
     status?: string;
     decision?: string | null;
+    viaVoice?: boolean;
   };
 }

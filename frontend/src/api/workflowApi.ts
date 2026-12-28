@@ -1,5 +1,6 @@
 import type {
   VisitSummary,
+  VoiceTurnResponse,
   WorkflowV2TurnRequest,
   WorkflowV2TurnResponse,
 } from "../types/workflow";
@@ -85,6 +86,48 @@ export const workflowApi = {
       method: "POST",
       body: JSON.stringify(payload),
     });
+  },
+
+  async runVoiceTurn(params: {
+    audioBlob: Blob;
+    filename: string;
+    sessionId: string;
+    visitId: number;
+    languageCode?: string;
+  }): Promise<VoiceTurnResponse> {
+    const url = `${API_BASE_URL}/api/v2/voice/turn`;
+    const formData = new FormData();
+    formData.append("file", params.audioBlob, params.filename);
+    formData.append("session_id", params.sessionId);
+    formData.append("visit_id", String(params.visitId));
+    if (params.languageCode) {
+      formData.append("language_code", params.languageCode);
+    }
+
+    let response: Response;
+    try {
+      // Do not set Content-Type manually so browser supplies the multipart boundary.
+      response = await fetch(url, {
+        method: "POST",
+        body: formData,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Unable to reach the backend server.";
+      throw new ApiError(
+        0,
+        `Network error reaching ${url || "/api/v2/voice/turn"}: ${msg}.`
+      );
+    }
+
+    if (!response.ok) {
+      const detail = await parseErrorDetail(response);
+      throw new ApiError(response.status, detail);
+    }
+
+    return (await response.json()) as VoiceTurnResponse;
   },
 
   async listVisits(limit = 30): Promise<VisitSummary[]> {

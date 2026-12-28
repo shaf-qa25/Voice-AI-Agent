@@ -9,6 +9,7 @@ from app.api import (
     schedule,
     technicians,
     visits,
+    voice,
     waiting_list,
     workflow,
     workflow_v2,
@@ -24,6 +25,7 @@ api_router.include_router(technicians.router)
 api_router.include_router(waiting_list.router)
 api_router.include_router(workflow.router)
 api_router.include_router(workflow_v2.router)
+api_router.include_router(voice.router)
 api_router.include_router(schedule.router)
 api_router.include_router(rag.router)
 api_router.include_router(human_review.router)

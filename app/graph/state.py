@@ -85,6 +85,7 @@ class VoiceAgentV2State(TypedDict, total=False):
     # Serialized B1/B2/B3 payloads (JSON-safe for checkpointers)
     calling_state: dict[str, Any] | None
     calling_result: dict[str, Any] | None
+    rag_result: dict[str, Any] | None
     detail_state: dict[str, Any] | None
     detail_result: dict[str, Any] | None
     detail_handoff: dict[str, Any] | None

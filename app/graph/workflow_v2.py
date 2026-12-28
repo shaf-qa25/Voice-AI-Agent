@@ -8,8 +8,11 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
 from app.graph.state import VoiceAgentV2State
+from app.rag.service import RAGService
 from app.schemas.calling import (
+    CallIntent,
     CallState,
+    CallingAction,
     CallingDecisionResult,
     CallingOutcome,
 )
@@ -21,13 +24,14 @@ from app.schemas.detail import (
     DetailHandoffPayload,
     DetailState,
 )
+from app.schemas.rag import RagQueryInput
 from app.services.calling_memory import CallingMemoryService
 from app.services.decision_memory import DecisionMemoryService
 from app.services.detail_memory import DetailMemoryService
 
 
 class VoiceAgentV2Workflow:
-    """Thin LangGraph orchestrator over B1, B2, and B3 memory services (zero duplicated logic)."""
+    """Thin LangGraph orchestrator over B1, B2, B3, and RAG services (zero duplicated logic)."""
 
     def __init__(
         self,
@@ -35,11 +39,15 @@ class VoiceAgentV2Workflow:
         calling_memory: CallingMemoryService,
         detail_memory: DetailMemoryService,
         decision_memory: DecisionMemoryService,
+        rag_service: RAGService | None = None,
+        db_session: Any | None = None,
         checkpointer: BaseCheckpointSaver[Any] | None = None,
     ) -> None:
         self.calling_memory = calling_memory
         self.detail_memory = detail_memory
         self.decision_memory = decision_memory
+        self.rag_service = rag_service
+        self.db_session = db_session
         self.checkpointer: BaseCheckpointSaver[Any] = (
             checkpointer if checkpointer is not None else MemorySaver()
         )
@@ -84,6 +92,12 @@ class VoiceAgentV2Workflow:
         if outcome == CallingOutcome.ESCALATED_HUMAN.value or state.get("requires_human_review"):
             return "human_escalation"
 
+        if (
+            calling_res.get("detected_intent") == CallIntent.FAQ_QUESTION.value
+            or calling_res.get("proposed_action") == CallingAction.ANSWER_FAQ.value
+        ):
+            return "rag"
+
         if outcome in (CallingOutcome.NO_ANSWER.value, CallingOutcome.INVALID_INPUT.value):
             return END
 
@@ -92,6 +106,11 @@ class VoiceAgentV2Workflow:
                 return "detail"
             return END
 
+        return END
+
+    def _after_rag(self, state: VoiceAgentV2State) -> str:
+        if state.get("requires_human_review"):
+            return "human_escalation"
         return END
 
     def _after_detail(self, state: VoiceAgentV2State) -> str:
@@ -175,6 +194,86 @@ class VoiceAgentV2Workflow:
             "awaiting_customer_input": awaiting,
             "warnings": warnings,
             "response_message": last_agent,
+        }
+
+    def _rag_node(self, state: VoiceAgentV2State) -> dict[str, Any]:
+        question = (state.get("raw_message") or "").strip()
+        calling_state = state.get("calling_state") or {}
+        customer = calling_state.get("customer") or {}
+        language = str(customer.get("preferred_language") or "hinglish")
+
+        if self.rag_service is None or self.db_session is None:
+            reason = "Knowledge base service is not configured."
+            return {
+                "rag_result": {
+                    "question": question,
+                    "answer": "",
+                    "answered_from_context": False,
+                    "needs_human_escalation": True,
+                    "reason": reason,
+                    "top_similarity": 0.0,
+                    "sources": [],
+                },
+                "requires_human_review": True,
+                "escalation_reason": reason,
+                "current_stage": "human_escalation",
+                "status": "escalated_human",
+                "awaiting_customer_input": False,
+                "response_message": (
+                    "I cannot access our knowledge base right now. "
+                    "Escalating your question to a human coordinator."
+                ),
+            }
+
+        try:
+            result = self.rag_service.answer_question(
+                self.db_session,
+                RagQueryInput(question=question or "FAQ", language=language),
+            )
+        except Exception as exc:
+            reason = f"RAG lookup failed ({type(exc).__name__})."
+            return {
+                "rag_result": {
+                    "question": question,
+                    "answer": "",
+                    "answered_from_context": False,
+                    "needs_human_escalation": True,
+                    "reason": reason,
+                    "top_similarity": 0.0,
+                    "sources": [],
+                },
+                "requires_human_review": True,
+                "escalation_reason": reason,
+                "current_stage": "human_escalation",
+                "status": "escalated_human",
+                "awaiting_customer_input": False,
+                "response_message": (
+                    "I could not verify an answer right now. "
+                    "Escalating your question to a human coordinator."
+                ),
+            }
+
+        rag_dump = result.model_dump(mode="json")
+        if result.needs_human_escalation or not result.answered_from_context:
+            reason = result.reason or "Information is not available in the knowledge base."
+            return {
+                "rag_result": rag_dump,
+                "requires_human_review": True,
+                "escalation_reason": reason,
+                "current_stage": "human_escalation",
+                "status": "escalated_human",
+                "awaiting_customer_input": False,
+                "response_message": result.answer,
+            }
+
+        return {
+            "rag_result": rag_dump,
+            "requires_human_review": False,
+            "escalation_reason": None,
+            "current_stage": "calling",
+            "status": "awaiting_input",
+            "awaiting_customer_input": True,
+            "response_message": result.answer,
         }
 
     def _detail_node(self, state: VoiceAgentV2State) -> dict[str, Any]:
@@ -307,6 +406,7 @@ class VoiceAgentV2Workflow:
         builder = StateGraph(VoiceAgentV2State)
 
         builder.add_node("calling", self._calling_node)
+        builder.add_node("rag", self._rag_node)
         builder.add_node("detail", self._detail_node)
         builder.add_node("decision", self._decision_node)
         builder.add_node("human_escalation", self._human_escalation_node)
@@ -324,8 +424,17 @@ class VoiceAgentV2Workflow:
             "calling",
             self._after_calling,
             {
+                "rag": "rag",
                 "detail": "detail",
                 "decision": "decision",
+                "human_escalation": "human_escalation",
+                END: END,
+            },
+        )
+        builder.add_conditional_edges(
+            "rag",
+            self._after_rag,
+            {
                 "human_escalation": "human_escalation",
                 END: END,
             },

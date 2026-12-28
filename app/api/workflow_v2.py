@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import get_db
 from app.graph.checkpointer import get_checkpointer
 from app.graph.workflow_v2 import VoiceAgentV2Workflow
+from app.rag.service import RAGService
 from app.services.calling_memory import CallingMemoryService
 from app.services.calling_service import CallingService
 from app.services.decision_memory import DecisionMemoryService
@@ -99,6 +100,8 @@ def get_v2_workflow(db: Session = Depends(get_db)) -> VoiceAgentV2Workflow:
             postgres_service=pg,
             mongo_service=mongo,
         ),
+        rag_service=RAGService(),
+        db_session=db,
         checkpointer=checkpointer,
     )
 
