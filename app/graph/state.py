@@ -19,6 +19,29 @@ class CallingGraphState(TypedDict, total=False):
     reason: str | None
 
 
+class DetailGraphState(TypedDict, total=False):
+    """LangGraph TypedDict state contract for the v2 Detail Agent subgraph."""
+
+    call_id: str
+    customer_context: dict[str, Any]
+    booking_context: dict[str, Any]
+    details: dict[str, Any]
+    field_sources: dict[str, str]
+    ambiguous_candidates: dict[str, str]
+    refused_fields: list[str]
+    missing_fields: list[str]
+    urgency_flag: bool
+    urgency_reason: str | None
+    human_escalation_required: bool
+    escalation_reason: str | None
+    detail_status: str
+    turn_count: int
+    max_turns: int
+    last_asked_field: str | None
+    conversation_history: list[dict[str, Any]]
+    handoff_payload: dict[str, Any] | None
+
+
 class VoiceAgentState(TypedDict, total=False):
     """Shared typed state passed across all LangGraph workflow nodes."""
 
