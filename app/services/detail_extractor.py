@@ -105,7 +105,7 @@ _PROBLEM_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "Not cooling",
         re.compile(
-            r"not cooling|no cooling|cooling nahi|thanda nahi|cool nahi|ठंडा नहीं|कूलिंग नहीं",
+            r"not cooling|no cooling|cooling nahi|thanda nahi|cool nahi|thandi hawa nahi|ठंडा नहीं|कूलिंग नहीं|ठंडी हवा नहीं",
             re.IGNORECASE,
         ),
     ),
@@ -155,7 +155,8 @@ _PROBLEM_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 _VAGUE_PROBLEM_RE = re.compile(
     r"kuch problem hai|some problem|something is wrong|not working properly|"
-    r"kaam nahi kar raha|kharab hai|कुछ समस्या है|खराब है|काम नहीं कर रहा",
+    r"kaam nahi kar raha|kharab hai|kharab ho gaya|kharab ho gayi|"
+    r"कुछ समस्या है|खराब है|खराब हो गया|खराब हो गई|काम नहीं कर रहा",
     re.IGNORECASE,
 )
 

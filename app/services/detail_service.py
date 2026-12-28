@@ -100,12 +100,58 @@ def _compute_missing_fields(
     return missing
 
 
+def _problem_clarification_question(
+    appliance_type: str | None,
+    language: Language,
+) -> str:
+    """Build a natural, appliance-aware symptom clarification prompt."""
+    examples: dict[str, dict[Language, str]] = {
+        "AC": {
+            "hinglish": "AC mein exactly kya problem aa rahi hai? Thandi hawa nahi aa rahi, paani leak ho raha hai, ya koi aur issue hai?",
+            "english": "What exact issue are you noticing with your AC — not cooling, water leaking, unusual noise, or something else?",
+            "hindi": "एसी में ठीक क्या समस्या आ रही है? ठंडी हवा नहीं आ रही, पानी लीक हो रहा है, या कोई और दिक्कत है?",
+        },
+        "Washing Machine": {
+            "hinglish": "Washing machine mein exactly kya problem aa rahi hai? Spin nahi kar rahi, paani drain nahi ho raha, ya koi aur issue hai?",
+            "english": "What exact issue are you noticing with your washing machine — not spinning, not draining, loud noise, or something else?",
+            "hindi": "वॉशिंग मशीन में ठीक क्या समस्या आ रही है? स्पिन नहीं हो रही, पानी नहीं निकल रहा, या कोई और दिक्कत है?",
+        },
+    }
+    if appliance_type in examples:
+        return examples[appliance_type][language]
+
+    label = appliance_type or ("appliance" if language != "hindi" else "उपकरण")
+    if language == "english":
+        return f"What exact problem or symptom are you noticing with your {label}?"
+    if language == "hindi":
+        return f"{label} में ठीक क्या समस्या या लक्षण आ रहे हैं?"
+    return f"{label} mein exactly kya problem aa rahi hai? Thoda detail mein bata dein."
+
+
 def _select_next_question(
     missing_fields: list[DetailField],
     language: Language,
+    *,
+    details: CollectedApplianceDetails | None = None,
+    ambiguous_candidates: dict[DetailField, str] | None = None,
 ) -> tuple[DetailField | None, str | None]:
     if not missing_fields:
         return None, None
+
+    # Always resolve appliance_type and appliance_problem before asking for address/landmark.
+    if DetailField.APPLIANCE_TYPE in missing_fields:
+        return DetailField.APPLIANCE_TYPE, _QUESTIONS["appliance_type"][language]
+
+    if DetailField.APPLIANCE_PROBLEM in missing_fields:
+        if ambiguous_candidates and DetailField.APPLIANCE_PROBLEM in ambiguous_candidates:
+            return (
+                DetailField.APPLIANCE_PROBLEM,
+                _problem_clarification_question(
+                    details.appliance_type if details else None,
+                    language,
+                ),
+            )
+        return DetailField.APPLIANCE_PROBLEM, _QUESTIONS["appliance_problem"][language]
 
     if (
         DetailField.ADDRESS_AREA in missing_fields
@@ -372,7 +418,12 @@ class DetailService:
             )
 
         # 7. Ask one focused follow-up question for missing/ambiguous details
-        last_asked, next_question = _select_next_question(missing_fields, language)
+        last_asked, next_question = _select_next_question(
+            missing_fields,
+            language,
+            details=updated_details,
+            ambiguous_candidates=ambiguous,
+        )
         status = (
             DetailStatus.AWAITING_CLARIFICATION
             if ambiguous

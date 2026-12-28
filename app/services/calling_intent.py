@@ -193,8 +193,10 @@ _NEGATIVE_CONFIRM_HINDI_PHRASES: tuple[str, ...] = (
 _NEGATED_CANCEL_HINDI_PHRASES: tuple[str, ...] = (
     "रद्द मत",
     "कैंसल मत",
+    "कैंसिल मत",
     "रद्द नहीं",
     "कैंसल नहीं",
+    "कैंसिल नहीं",
 )
 
 _UNCERTAIN_HINDI_PHRASES: tuple[str, ...] = (
@@ -228,6 +230,7 @@ _RESCHEDULE_HINDI_PHRASES: tuple[str, ...] = (
 _CANCEL_HINDI_PHRASES: tuple[str, ...] = (
     "रद्द",
     "कैंसल",
+    "कैंसिल",
     "नहीं चाहिए",
     "मत आना",
     "मत आओ",
