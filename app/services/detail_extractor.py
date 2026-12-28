@@ -207,7 +207,33 @@ _GENERIC_REFUSAL_RE = re.compile(
 )
 
 _AREA_EXPLICIT_RE = re.compile(
-    r"\b(?:area|address|location)\s*(?:is|:|-)\s*([A-Za-z0-9\s]+?)(?=[,.;]|\b(?:near|opposite|behind|next to|landmark)\b|$)",
+    r"\b(?:area|address|location)\s*(?:is|:|-)\s*([A-Za-z0-9\s,.\-]+?)(?=[,.;]|\b(?:near|opposite|behind|next to|landmark)\b|$)",
+    re.IGNORECASE,
+)
+_AREA_LIVE_IN_HINDI_RE = re.compile(
+    r"(?:मैं|हम)\s+([\u0900-\u097F0-9A-Za-z\s,\-]+?)\s+में\s+(?:रहता|रहती|रहते)\s*(?:हूँ|हूं|है|हैं)?",
+    re.IGNORECASE,
+)
+_AREA_LIVE_IN_HINGLISH_RE = re.compile(
+    r"\b(?:main|mai|hum)\s+([A-Za-z0-9\s,\-]+?)\s+(?:mein|me)\s+(?:rehta|rehti|rehte)\b",
+    re.IGNORECASE,
+)
+_AREA_LIVE_IN_ENGLISH_RE = re.compile(
+    r"\bi\s+(?:live|stay)\s+in\s+([A-Za-z0-9\s,\-]+?)(?=[,.;]|\b(?:near|opposite|behind|next to|landmark)\b|$)",
+    re.IGNORECASE,
+)
+_FREEFORM_ADDRESS_RE = re.compile(
+    r"(?:\b(?:block|ablock|flat|house|h\.?\s*no|plot|gali|lane|street|road|colony|nagar|puram|pura|patti|vihar|enclave|mohalla|sector|phase|ward|chawk|chowk|bazar|bazaar|marg)\b"
+    r"|^\s*[A-Za-z]\s*[-]?\s*\d{1,4}\b"
+    r"|^\s*\d{1,4}\s*[/\-]\s*[A-Za-z0-9]+\b)",
+    re.IGNORECASE,
+)
+_NON_ADDRESS_QUESTION_OR_COMPLAINT_RE = re.compile(
+    r"\?|कितनी बार|बता तो दिया|पहले ही बता|already told|already said|kitni baar|bata to diya|"
+    r"bata diya|nahi pata|samajh nahi|dobara|repeat|hello|hi|namaste|हेलो|नमस्ते|"
+    r"price|charge|kitna|warranty|cancel|reschedule|कैंसल|कैंसिल|रीशेड्यूल|रद्द|"
+    r"after lunch|morning|afternoon|evening|subah|shaam|dopahar|maybe|shayad|kal|parso|aaj|"
+    r"today|tomorrow|yesterday|yes|no|ok|okay|haan|haa|nahi|theek|thik",
     re.IGNORECASE,
 )
 _AREA_SECTOR_RE = re.compile(r"\b(sector\s*\d+[A-Za-z]?)\b", re.IGNORECASE)
@@ -276,29 +302,71 @@ def detect_refused_fields(
     return refused
 
 
-def extract_address_area(message: str) -> str | None:
-    """Extract an explicit address/area mention without guessing."""
+def _clean_place_text(value: str) -> str:
+    return value.strip(" \t\r\n.,;।!:-")
+
+
+def extract_address_area(
+    message: str,
+    *,
+    last_asked_field: DetailField | None = None,
+) -> str | None:
+    """Extract explicit city, locality, or free-form address without hardcoding a few metros."""
     text = (message or "").strip()
     if not text or _AREA_REFUSAL_RE.search(text):
         return None
 
+    # 1. Explicit "I live in <place>" patterns (Hindi, Hinglish, English)
+    for pattern in (_AREA_LIVE_IN_HINDI_RE, _AREA_LIVE_IN_HINGLISH_RE, _AREA_LIVE_IN_ENGLISH_RE):
+        match = pattern.search(text)
+        if match:
+            cleaned = _clean_place_text(match.group(1))
+            if cleaned and len(cleaned) >= 2:
+                return cleaned
+
+    # 2. Known Hindi metro terms (fast path)
     for term in _HINDI_AREA_TERMS:
         if term in text:
             return term
 
+    # 3. Explicit "area/address/location is ..."
     explicit = _AREA_EXPLICIT_RE.search(text)
     if explicit:
-        cleaned = explicit.group(1).strip()
+        cleaned = _clean_place_text(explicit.group(1))
         if cleaned:
             return cleaned
 
+    # 4. Sector pattern
     sector = _AREA_SECTOR_RE.search(text)
     if sector:
         return sector.group(1).strip().title()
 
+    # 5. Known English metro terms
     for term in _KNOWN_AREA_TERMS:
         if re.search(rf"\b{re.escape(term)}\b", text, re.IGNORECASE):
             return term
+
+    # 6. Generalized free-form house/block/locality address (e.g. "A 25 Ablock 60 Salimpura")
+    cleaned_full = _clean_place_text(text)
+    if (
+        cleaned_full
+        and 3 <= len(cleaned_full) <= 120
+        and len(cleaned_full.split()) <= 14
+        and not _NON_ADDRESS_QUESTION_OR_COMPLAINT_RE.search(cleaned_full)
+        and _FREEFORM_ADDRESS_RE.search(cleaned_full)
+    ):
+        return cleaned_full
+
+    # 7. Direct contextual reply when the agent specifically asked for area/address
+    if (
+        last_asked_field == DetailField.ADDRESS_AREA
+        and cleaned_full
+        and 3 <= len(cleaned_full) <= 80
+        and 1 <= len(cleaned_full.split()) <= 8
+        and not _NON_ADDRESS_QUESTION_OR_COMPLAINT_RE.search(cleaned_full)
+        and not _GENERIC_REFUSAL_RE.search(cleaned_full)
+    ):
+        return cleaned_full
 
     return None
 
@@ -501,7 +569,7 @@ def extract_detail_observations(
         )
 
     if DetailField.ADDRESS_AREA not in refused:
-        area = extract_address_area(text)
+        area = extract_address_area(text, last_asked_field=last_asked_field)
         if area is not None:
             observations.append(
                 FieldObservation(

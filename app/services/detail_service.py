@@ -286,6 +286,16 @@ class DetailService:
 
             if obs.field == DetailField.PREFERRED_DATE:
                 parsed_value: object = date.fromisoformat(obs.value)
+            elif obs.field == DetailField.ADDRESS_AREA and details_dict.get("address_area"):
+                existing_area = str(details_dict["address_area"]).strip()
+                incoming_area = obs.value.strip()
+                if incoming_area.lower() in existing_area.lower():
+                    parsed_value = existing_area
+                elif existing_area.lower() in incoming_area.lower():
+                    parsed_value = incoming_area
+                else:
+                    # Preserve previously captured city/locality while adding more specific address text
+                    parsed_value = f"{incoming_area}, {existing_area}"
             else:
                 parsed_value = obs.value
 
