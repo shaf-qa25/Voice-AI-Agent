@@ -124,6 +124,7 @@ _FAQ_ASCII_RE = re.compile(
     r"price|cost|charge|charges|fee|fees|warranty|policy|payment|upi|"
     r"how much|rate|timing|hours|refund|compressor|how long|what time|when will|"
     r"which slot|visit timing|service charge|technician arrive|"
+    r"amc|subscription|plans?|pincode|pin code|service area|toll free|customer care|"
     r"kitna|kitne|kharcha|daam|paisa|paise|kitne baje|kab tak|kab aayega|kab aayenge|samay"
     r")\b",
     re.IGNORECASE,

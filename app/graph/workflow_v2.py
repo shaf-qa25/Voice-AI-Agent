@@ -334,11 +334,16 @@ class VoiceAgentV2Workflow:
                 "response_message": result.answer,
             }
 
+        resume_stage = (
+            "detail"
+            if state.get("detail_state") is not None and state.get("detail_handoff") is None
+            else "calling"
+        )
         return {
             "rag_result": rag_dump,
             "requires_human_review": False,
             "escalation_reason": None,
-            "current_stage": "calling",
+            "current_stage": resume_stage,
             "status": "awaiting_input",
             "awaiting_customer_input": True,
             "response_message": result.answer,
