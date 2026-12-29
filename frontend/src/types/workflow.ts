@@ -1,6 +1,6 @@
 export interface WorkflowV2TurnRequest {
   session_id: string;
-  visit_id: number;
+  visit_id?: number | null;
   raw_message?: string | null;
   dtmf_input?: string | null;
   no_answer?: boolean;
@@ -67,7 +67,7 @@ export interface DecisionResult {
 
 export interface WorkflowV2TurnResponse {
   session_id: string;
-  visit_id: number;
+  visit_id: number | null;
   current_stage: string;
   status: string;
   awaiting_customer_input: boolean;

@@ -17,16 +17,18 @@ import {
 import { ApiError, createSessionId, workflowApi } from "../../api/workflowApi";
 import type {
   ConversationEntry,
-  VisitSummary,
   WorkflowV2TurnRequest,
   WorkflowV2TurnResponse,
 } from "../../types/workflow";
 import { VoiceControls } from "./VoiceControls";
 
 const STORAGE_SESSION_KEY = "shramii_v2_session_id";
-const STORAGE_VISIT_KEY = "shramii_v2_visit_id";
 
 const STAGE_LABELS: Record<string, string> = {
+  greeting: "Chatting",
+  clarify_issue: "Understanding Issue",
+  confirm_issue: "Confirming Issue",
+  ask_booking: "Checking Booking Interest",
   calling: "Confirming Booking",
   detail: "Collecting Details",
   decision: "Checking Slots",
@@ -35,6 +37,10 @@ const STAGE_LABELS: Record<string, string> = {
 };
 
 const STAGE_STYLES: Record<string, string> = {
+  greeting: "bg-[#06B6D4] text-[#111111]",
+  clarify_issue: "bg-[#8337ED] text-white",
+  confirm_issue: "bg-[#3158F5] text-white",
+  ask_booking: "bg-[#C8FF18] text-[#111111]",
   calling: "bg-[#3158F5] text-white",
   detail: "bg-[#8337ED] text-white",
   decision: "bg-[#06B6D4] text-[#111111]",
@@ -59,6 +65,7 @@ const STATUS_STYLES: Record<string, string> = {
 };
 
 const DECISION_LABELS: Record<string, string> = {
+  intake_ready: "Details Collected",
   schedule: "Confirmed & Scheduled",
   waitlist: "Added to Waitlist",
   urgent_escalation: "Urgent Escalation",
@@ -73,10 +80,10 @@ const DTMF_BUTTONS = [
 ];
 
 const QUICK_PROMPTS = [
-  "Haan confirm hai",
-  "AC cooling nahi kar raha, Indiranagar metro ke paas, 14:00-16:00 slot chahiye",
-  "Switch on karte hi sparks aa rahe hain aur jalne ki smell hai",
-  "Please don't call me again",
+  "Hello",
+  "My refrigerator is not cooling properly.",
+  "AC service ka charge kitna hai?",
+  "Mere AC se jalne ki smell aa rahi hai",
 ];
 
 function getInitialSessionId(): string {
@@ -95,30 +102,13 @@ function getInitialSessionId(): string {
   return fresh;
 }
 
-function getInitialVisitId(): number {
-  try {
-    const saved = localStorage.getItem(STORAGE_VISIT_KEY)?.trim();
-    if (saved && /^\d+$/.test(saved) && Number(saved) > 0) return Number(saved);
-  } catch {
-    // ignore storage errors
-  }
-  return 1;
-}
-
 function nowTime(): string {
   return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-function formatVisitLabel(visit: VisitSummary): string {
-  const status = visit.status.replace(/_/g, " ");
-  return `${visit.appliance_type} • ${status.charAt(0).toUpperCase()}${status.slice(1)}`;
-}
-
 export function VoiceAgentTester() {
-  // Kept internally for backend workflow continuity; never exposed as raw IDs in the UI.
+  // Fresh conversation: no preselected booking, appliance, or scenario.
   const [sessionId, setSessionId] = useState<string>(getInitialSessionId);
-  const [selectedVisitId, setSelectedVisitId] = useState<number>(getInitialVisitId);
-  const [visits, setVisits] = useState<VisitSummary[]>([]);
   const [backendStatus, setBackendStatus] = useState<"unknown" | "online" | "offline">("unknown");
 
   const [rawMessage, setRawMessage] = useState<string>("");
@@ -192,36 +182,20 @@ export function VoiceAgentTester() {
   }, [sessionId]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_VISIT_KEY, String(selectedVisitId));
-    } catch {
-      // ignore storage errors
-    }
-  }, [selectedVisitId]);
-
-  useEffect(() => {
     transcriptEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [entries, loading]);
 
   useEffect(() => {
     let active = true;
-    const loadContext = async () => {
-      const [healthRes, visitItems] = await Promise.allSettled([
-        workflowApi.checkHealth(),
-        workflowApi.listVisits(30),
-      ]);
-      if (!active) return;
-
-      setBackendStatus(healthRes.status === "fulfilled" ? "online" : "offline");
-
-      if (visitItems.status === "fulfilled" && visitItems.value.length > 0) {
-        setVisits(visitItems.value);
-        setSelectedVisitId((current) =>
-          visitItems.value.some((v) => v.id === current) ? current : visitItems.value[0].id
-        );
+    const checkConnection = async () => {
+      try {
+        await workflowApi.checkHealth();
+        if (active) setBackendStatus("online");
+      } catch {
+        if (active) setBackendStatus("offline");
       }
     };
-    void loadContext();
+    void checkConnection();
     return () => {
       active = false;
     };
@@ -251,7 +225,6 @@ export function VoiceAgentTester() {
         audioBlob,
         filename,
         sessionId,
-        visitId: selectedVisitId,
       });
 
       const wf = data.workflow_response;
@@ -341,7 +314,6 @@ export function VoiceAgentTester() {
 
     const payload: WorkflowV2TurnRequest = {
       session_id: sessionId,
-      visit_id: selectedVisitId,
       raw_message: trimmedText || null,
       dtmf_input: dtmf,
       no_answer: noAnswer,
@@ -512,24 +484,9 @@ export function VoiceAgentTester() {
                   Shramii Voice AI
                 </span>
               </div>
-
-              {visits.length > 0 && (
-                <select
-                  aria-label="Select appliance booking"
-                  value={selectedVisitId}
-                  onChange={(e) => {
-                    setSelectedVisitId(Number(e.target.value));
-                    handleResetConversation();
-                  }}
-                  className="rounded-full border border-[#111111]/12 bg-white px-3.5 py-1.5 text-xs font-bold text-[#111111] outline-none focus:border-[#3158F5]"
-                >
-                  {visits.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {formatVisitLabel(v)}
-                    </option>
-                  ))}
-                </select>
-              )}
+              <span className="rounded-full bg-white px-3 py-1 text-[11px] font-bold text-[#57534E] ring-1 ring-[#111111]/8">
+                Fresh Conversation
+              </span>
             </div>
 
             {/* Transcript Feed */}

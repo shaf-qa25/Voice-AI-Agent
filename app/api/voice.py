@@ -7,14 +7,17 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, s
 from pymongo.errors import PyMongoError
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.api.dependencies import get_db
 from app.api.workflow_v2 import WorkflowV2TurnResponse, get_v2_workflow
 from app.graph.workflow_v2 import VoiceAgentV2Workflow
+from app.rag.service import RAGService
 from app.schemas.voice import (
     SttTranscriptResponse,
     TtsAudioResponse,
     TtsRequest,
     VoiceTurnResponse,
 )
+from app.services.intake_flow import get_intake_session_manager, run_intake_turn
 from app.services.sarvam_voice import (
     ALLOWED_AUDIO_TYPES,
     MAX_AUDIO_BYTES,
@@ -138,14 +141,15 @@ async def text_to_speech(
 async def run_voice_v2_turn(
     file: UploadFile = File(...),
     session_id: str = Form(...),
-    visit_id: int = Form(...),
+    visit_id: int | None = Form(default=None),
     language_code: str | None = Form(default=None),
     message_id: str | None = Form(default=None),
     reference_date: str | None = Form(default=None),
+    db=Depends(get_db),
     sarvam_service: SarvamVoiceService = Depends(get_sarvam_voice_service),
     workflow: VoiceAgentV2Workflow = Depends(get_v2_workflow),
 ) -> VoiceTurnResponse:
-    """Execute one voice turn: Audio -> Sarvam STT -> LangGraph V2 -> Sarvam TTS."""
+    """Execute one voice turn: Audio -> Sarvam STT -> Fresh Intake or LangGraph V2 -> Sarvam TTS."""
     cleaned_session_id = session_id.strip()
     if not cleaned_session_id:
         await file.close()
@@ -153,7 +157,7 @@ async def run_voice_v2_turn(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="session_id must not be blank.",
         )
-    if visit_id <= 0:
+    if visit_id is not None and visit_id <= 0:
         await file.close()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -184,54 +188,65 @@ async def run_voice_v2_turn(
     except SarvamVoiceError as exc:
         _raise_for_sarvam_error(exc)
 
-    try:
-        state = workflow.run_turn(
-            visit_id=visit_id,
-            call_id=cleaned_session_id,
+    if visit_id is None:
+        intake_session = get_intake_session_manager().get_or_create(cleaned_session_id)
+        intake_data = run_intake_turn(
+            intake_session,
             raw_message=stt_result.transcript,
-            message_id=cleaned_message_id,
             reference_date=parsed_ref_date,
+            rag_service=RAGService(),
+            db_session=db,
         )
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        ) from None
-    except SQLAlchemyError as exc:
-        logger.error("Voice v2 workflow database error (%s).", type(exc).__name__)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="A database error occurred while processing the voice turn.",
-        ) from None
-    except PyMongoError as exc:
-        logger.error("Voice v2 workflow MongoDB error (%s).", type(exc).__name__)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Document store is temporarily unavailable.",
-        ) from None
-    except Exception as exc:
-        logger.error("Voice v2 workflow unexpected error (%s).", type(exc).__name__)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="An unexpected error occurred while processing the voice turn.",
-        ) from None
+        workflow_response = WorkflowV2TurnResponse(**intake_data)
+    else:
+        try:
+            state = workflow.run_turn(
+                visit_id=visit_id,
+                call_id=cleaned_session_id,
+                raw_message=stt_result.transcript,
+                message_id=cleaned_message_id,
+                reference_date=parsed_ref_date,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from None
+        except SQLAlchemyError as exc:
+            logger.error("Voice v2 workflow database error (%s).", type(exc).__name__)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="A database error occurred while processing the voice turn.",
+            ) from None
+        except PyMongoError as exc:
+            logger.error("Voice v2 workflow MongoDB error (%s).", type(exc).__name__)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Document store is temporarily unavailable.",
+            ) from None
+        except Exception as exc:
+            logger.error("Voice v2 workflow unexpected error (%s).", type(exc).__name__)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="An unexpected error occurred while processing the voice turn.",
+            ) from None
 
-    workflow_response = WorkflowV2TurnResponse(
-        session_id=cleaned_session_id,
-        visit_id=visit_id,
-        current_stage=str(state.get("current_stage", "calling")),
-        status=str(state.get("status", "awaiting_input")),
-        awaiting_customer_input=bool(state.get("awaiting_customer_input", False)),
-        dnc_requested=bool(state.get("dnc_requested", False)),
-        urgency_flag=bool(state.get("urgency_flag", False)),
-        requires_human_review=bool(state.get("requires_human_review", False)),
-        escalation_reason=state.get("escalation_reason"),
-        response_message=str(state.get("response_message", "")),
-        calling_result=state.get("calling_result"),
-        detail_result=state.get("detail_result"),
-        decision_result=state.get("decision_result"),
-        warnings=list(state.get("warnings") or []),
-    )
+        workflow_response = WorkflowV2TurnResponse(
+            session_id=cleaned_session_id,
+            visit_id=visit_id,
+            current_stage=str(state.get("current_stage", "calling")),
+            status=str(state.get("status", "awaiting_input")),
+            awaiting_customer_input=bool(state.get("awaiting_customer_input", False)),
+            dnc_requested=bool(state.get("dnc_requested", False)),
+            urgency_flag=bool(state.get("urgency_flag", False)),
+            requires_human_review=bool(state.get("requires_human_review", False)),
+            escalation_reason=state.get("escalation_reason"),
+            response_message=str(state.get("response_message", "")),
+            calling_result=state.get("calling_result"),
+            detail_result=state.get("detail_result"),
+            decision_result=state.get("decision_result"),
+            warnings=list(state.get("warnings") or []),
+        )
 
     warnings: list[str] = list(stt_result.warnings)
     tts_audio: TtsAudioResponse | None = None

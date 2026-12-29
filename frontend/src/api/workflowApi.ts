@@ -92,14 +92,16 @@ export const workflowApi = {
     audioBlob: Blob;
     filename: string;
     sessionId: string;
-    visitId: number;
+    visitId?: number | null;
     languageCode?: string;
   }): Promise<VoiceTurnResponse> {
     const url = `${API_BASE_URL}/api/v2/voice/turn`;
     const formData = new FormData();
     formData.append("file", params.audioBlob, params.filename);
     formData.append("session_id", params.sessionId);
-    formData.append("visit_id", String(params.visitId));
+    if (params.visitId != null && params.visitId > 0) {
+      formData.append("visit_id", String(params.visitId));
+    }
     if (params.languageCode) {
       formData.append("language_code", params.languageCode);
     }

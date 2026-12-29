@@ -20,6 +20,7 @@ from app.services.decision_memory import DecisionMemoryService
 from app.services.decision_service import DecisionService
 from app.services.detail_memory import DetailMemoryService
 from app.services.detail_service import DetailService
+from app.services.intake_flow import get_intake_session_manager, run_intake_turn
 from app.services.mongo_service import MongoDocumentService
 from app.services.postgres_service import PostgresDataService
 
@@ -32,7 +33,7 @@ class WorkflowV2TurnRequest(BaseModel):
     """Input payload for a single turn against the v2 LangGraph workflow."""
 
     session_id: str = Field(..., min_length=1, max_length=128)
-    visit_id: int = Field(..., gt=0)
+    visit_id: int | None = Field(default=None, gt=0)
     raw_message: str | None = None
     dtmf_input: str | None = Field(default=None, max_length=10)
     no_answer: bool = False
@@ -64,7 +65,7 @@ class WorkflowV2TurnResponse(BaseModel):
     """Structured response returned after executing one v2 workflow turn."""
 
     session_id: str
-    visit_id: int
+    visit_id: int | None = None
     current_stage: str
     status: str
     awaiting_customer_input: bool
@@ -109,9 +110,21 @@ def get_v2_workflow(db: Session = Depends(get_db)) -> VoiceAgentV2Workflow:
 @router.post("/turn", response_model=WorkflowV2TurnResponse)
 def run_workflow_v2_turn(
     payload: WorkflowV2TurnRequest,
+    db: Session = Depends(get_db),
     workflow: VoiceAgentV2Workflow = Depends(get_v2_workflow),
 ) -> WorkflowV2TurnResponse:
-    """Execute one stateful turn of the v2 Calling -> Detail -> Decision LangGraph workflow."""
+    """Execute one stateful turn: fresh intake (no visit_id) or existing v2 visit workflow."""
+    if payload.visit_id is None:
+        session = get_intake_session_manager().get_or_create(payload.session_id)
+        data = run_intake_turn(
+            session,
+            raw_message=payload.raw_message,
+            reference_date=payload.reference_date,
+            rag_service=RAGService(),
+            db_session=db,
+        )
+        return WorkflowV2TurnResponse(**data)
+
     try:
         state = workflow.run_turn(
             visit_id=payload.visit_id,
