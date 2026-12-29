@@ -88,7 +88,8 @@ _CHANGED_MIND_ASCII_RE = re.compile(
     r"\b("
     r"changed my mind|change of mind|no longer available|"
     r"not available anymore|won't be home|wont be home|"
-    r"can't make it|cant make it|"
+    r"will not be home|won't be at home|wont be at home|will not be at home|"
+    r"not going to be home|can't make it|cant make it|"
     r"irada badal gaya|plan badal gaya|man badal gaya|"
     r"ab nahi chahiye|ab available nahi"
     r")\b",
