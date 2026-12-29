@@ -115,13 +115,25 @@ def run_workflow_v2_turn(
 ) -> WorkflowV2TurnResponse:
     """Execute one stateful turn: fresh intake (no visit_id) or existing v2 visit workflow."""
     if payload.visit_id is None:
+        pg = PostgresDataService(db)
+        mongo = MongoDocumentService()
+        dec_mem = DecisionMemoryService(
+            decision_service=DecisionService(),
+            postgres_service=pg,
+            mongo_service=mongo,
+        )
         session = get_intake_session_manager().get_or_create(payload.session_id)
         data = run_intake_turn(
             session,
             raw_message=payload.raw_message,
+            message_id=payload.message_id,
             reference_date=payload.reference_date,
+            max_detail_turns=payload.max_detail_turns,
             rag_service=RAGService(),
             db_session=db,
+            postgres_service=pg,
+            mongo_service=mongo,
+            decision_memory=dec_mem,
         )
         return WorkflowV2TurnResponse(**data)
 

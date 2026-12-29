@@ -569,3 +569,146 @@ class PostgresDataService:
             raise
 
         return result
+
+    def get_or_create_fresh_intake_booking(
+        self,
+        *,
+        phone: str,
+        address: str,
+        landmark: str | None,
+        language: str,
+        appliance_type: str,
+        issue_description: str,
+        scheduled_date: date,
+        time_slot: str,
+        existing_visit_id: int | None = None,
+        customer_name: str | None = None,
+        priority: str = "normal",
+    ) -> dict[str, Any]:
+        """Idempotently persist a real customer + visit from completed fresh intake.
+
+        Requires a real customer-provided phone number (never fabricates a placeholder).
+        Reuses an existing customer matched by ``phone`` and reuses an existing active
+        visit matching ``existing_visit_id`` or ``(customer_id, scheduled_date, time_slot,
+        appliance_type)`` so retries never create duplicate rows.
+        """
+        clean_phone = (phone or "").strip()
+        if not clean_phone:
+            raise ValueError("A real customer phone number is required to create a booking.")
+        clean_address = (address or "").strip()
+        if not clean_address:
+            raise ValueError("address must not be blank.")
+        clean_lang = language if language in ("english", "hindi", "hinglish") else "hinglish"
+        clean_priority = priority if priority in ("normal", "urgent") else "normal"
+        clean_name = (customer_name or "").strip() or "Customer"
+
+        created_customer = False
+        created_visit = False
+        try:
+            customer = self.session.scalar(
+                select(Customer).where(Customer.phone == clean_phone)
+            )
+            if customer is None:
+                customer = Customer(
+                    name=clean_name,
+                    phone=clean_phone,
+                    address=clean_address,
+                    landmark=(landmark or "").strip() or None,
+                    preferred_language=clean_lang,
+                    do_not_call=False,
+                )
+                self.session.add(customer)
+                self.session.flush()
+                created_customer = True
+            else:
+                customer.address = clean_address
+                if landmark and landmark.strip():
+                    customer.landmark = landmark.strip()
+                customer.preferred_language = clean_lang
+                if customer_name and customer_name.strip():
+                    customer.name = customer_name.strip()
+
+            visit: Visit | None = None
+            if existing_visit_id is not None and existing_visit_id > 0:
+                candidate = self.session.get(Visit, existing_visit_id)
+                if candidate is not None and candidate.customer_id == customer.id:
+                    visit = candidate
+
+            if visit is None:
+                visit = self.session.scalar(
+                    select(Visit)
+                    .where(
+                        Visit.customer_id == customer.id,
+                        Visit.scheduled_date == scheduled_date,
+                        Visit.time_slot == time_slot,
+                        Visit.appliance_type == appliance_type,
+                        Visit.status.in_(("scheduled", "confirmed", "rescheduled", "escalated")),
+                    )
+                    .order_by(Visit.id.desc())
+                )
+
+            if visit is None:
+                visit = Visit(
+                    customer_id=customer.id,
+                    scheduled_date=scheduled_date,
+                    time_slot=time_slot,
+                    appliance_type=appliance_type,
+                    issue_description=issue_description,
+                    status="confirmed",
+                    priority=clean_priority,
+                )
+                self.session.add(visit)
+                self.session.flush()
+                created_visit = True
+            else:
+                visit.issue_description = issue_description
+                visit.priority = clean_priority
+
+            self.session.commit()
+            return {
+                "customer_id": customer.id,
+                "visit_id": visit.id,
+                "created_customer": created_customer,
+                "created_visit": created_visit,
+                "do_not_call": bool(customer.do_not_call),
+            }
+        except IntegrityError:
+            self.session.rollback()
+            # Concurrent retry: fetch the winning customer row
+            customer = self.session.scalar(select(Customer).where(Customer.phone == clean_phone))
+            if customer is None:
+                raise
+            visit = self.session.scalar(
+                select(Visit)
+                .where(
+                    Visit.customer_id == customer.id,
+                    Visit.scheduled_date == scheduled_date,
+                    Visit.time_slot == time_slot,
+                    Visit.appliance_type == appliance_type,
+                )
+                .order_by(Visit.id.desc())
+            )
+            if visit is None:
+                raise
+            return {
+                "customer_id": customer.id,
+                "visit_id": visit.id,
+                "created_customer": False,
+                "created_visit": False,
+                "do_not_call": bool(customer.do_not_call),
+            }
+        except Exception:
+            self.session.rollback()
+            raise
+
+    def mark_customer_dnc_by_phone(self, phone: str) -> bool:
+        """Mark an existing customer as Do-Not-Call without fabricating a new customer row."""
+        clean_phone = (phone or "").strip()
+        if not clean_phone:
+            return False
+        customer = self.session.scalar(select(Customer).where(Customer.phone == clean_phone))
+        if customer is None:
+            return False
+        customer.do_not_call = True
+        self.session.commit()
+        return True

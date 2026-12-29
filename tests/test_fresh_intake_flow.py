@@ -115,21 +115,32 @@ def test_safety_and_dnc_work_in_fresh_intake() -> None:
     assert r_dnc["dnc_requested"] is True
 
 
-def test_api_workflow_turn_without_visit_id_uses_fresh_intake() -> None:
+def test_api_workflow_turn_without_visit_id_uses_fresh_intake(monkeypatch) -> None:
+    import app.api.workflow_v2 as wf_api
+
+    fake_mongo = MagicMock()
+    fake_mongo.get_latest_intake_snapshot.return_value = None
+    fake_mongo.append_call_message.return_value = {"inserted": True}
+    fake_mongo.save_detail_snapshot.return_value = {"inserted": True}
+    fake_mongo.save_decision_log.return_value = {"inserted": True}
+    monkeypatch.setattr(wf_api, "MongoDocumentService", lambda: fake_mongo)
+    monkeypatch.setattr(wf_api, "PostgresDataService", lambda _db: MagicMock())
+    monkeypatch.setattr(wf_api, "DecisionMemoryService", lambda **_kw: MagicMock())
+
     app = FastAPI()
     app.include_router(api_router)
     app.dependency_overrides[get_db] = lambda: MagicMock()
     app.dependency_overrides[get_v2_workflow] = lambda: MagicMock()
     client = TestClient(app)
 
-    r1 = client.post("/api/v2/workflow/turn", json={"session_id": "api-fresh-1", "raw_message": "Hello"})
+    r1 = client.post("/api/v2/workflow/turn", json={"session_id": "api-fresh-isolated-1", "raw_message": "Hello"})
     assert r1.status_code == 200
     assert r1.json()["visit_id"] is None
     assert r1.json()["current_stage"] == "greeting"
 
     r2 = client.post(
         "/api/v2/workflow/turn",
-        json={"session_id": "api-fresh-1", "raw_message": "My refrigerator is not cooling properly."},
+        json={"session_id": "api-fresh-isolated-1", "raw_message": "My refrigerator is not cooling properly."},
     )
     assert r2.status_code == 200
     assert r2.json()["current_stage"] == "confirm_issue"

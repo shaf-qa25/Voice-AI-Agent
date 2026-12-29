@@ -70,3 +70,50 @@ Run the automated regression suite covering all 8 scenarios + isolation + fresh-
   - **Existing-booking scenarios (Scenarios 1, 2, 3, 5)** require booking/slot context (`visit_id`) and are best demonstrated cleanly with `scripts/run_assignment_scenarios.py` so your normal user-facing demo stays completely free of pre-seeded mock bookings.
 - **Scenario 7 (RAG):** The isolated runner and unit test mock the low-similarity RAG miss (`0.29 < 0.55`) to avoid live Gemini/Neon calls during deterministic offline verification and never invent a price.
 - **Git state:** Changes (`app/services/calling_intent.py`, `scripts/run_assignment_scenarios.py`, `tests/test_assignment_8_scenarios.py`, `docs/assignment_demo_readiness.md`) are uncommitted on `rebuild-v2`. Paused Exotel files and unrelated uncommitted files remain untouched.
+
+---
+
+## 5. Database Persistence Verification Queries (Fresh Intake + Scheduling)
+
+Fresh conversational intake (`visit_id=None`) now persists every turn to MongoDB (`call_transcripts`, `extracted_details`, and escalations to `agent_decision_logs`), rehydrates from MongoDB on backend restart, collects the customer's **real 10-digit mobile number** (never a fabricated placeholder), creates/reuses real PostgreSQL `customers` + `visits` rows idempotently, and hands completed bookings directly to `DecisionMemoryService` (`final_schedule` / `waiting_list`).
+
+### PostgreSQL Queries (Neon)
+
+```sql
+-- 1. Check technician-wise schedule with customer, appliance, slot & assignment source
+SELECT fs.id, fs.scheduled_date, fs.time_slot,
+       t.name AS technician_name, c.name AS customer_name,
+       v.appliance_type, fs.assignment_source, fs.decision_reason
+FROM final_schedule fs
+LEFT JOIN technicians t ON t.id = fs.technician_id
+LEFT JOIN visits v ON v.id = fs.visit_id
+LEFT JOIN customers c ON c.id = v.customer_id
+ORDER BY fs.scheduled_date DESC, t.name, fs.time_slot;
+
+-- 2. Verify double-booking UNIQUE constraints on final_schedule
+SELECT conname, pg_get_constraintdef(c.oid)
+FROM pg_constraint c
+JOIN pg_class r ON r.oid = c.conrelid
+WHERE r.relname = 'final_schedule' AND c.contype = 'u';
+
+-- 3. Inspect latest visits created by fresh intake or existing workflow
+SELECT v.id, v.customer_id, v.appliance_type, v.issue_description,
+       v.status, v.priority, v.scheduled_date, v.time_slot, v.created_at
+FROM visits v
+ORDER BY v.id DESC LIMIT 10;
+```
+
+### MongoDB Filters (Atlas)
+
+```javascript
+// 1. All transcripts for a fresh intake session
+db.call_transcripts.find({ call_id: "<SESSION_ID>" }).sort({ created_at: 1 })
+
+// 2. Latest extracted fresh-intake snapshot (used for restart recovery)
+db.extracted_details.find({ call_id: "<SESSION_ID>", agent_name: "fresh_intake_v2" }).sort({ turn_number: -1 }).limit(1)
+
+// 3. Human-escalation records (consistent across all 3 collections)
+db.call_transcripts.find({ $or: [{ final_outcome: "escalated_human" }, { requires_human_review: true }] })
+db.extracted_details.find({ $or: [{ requires_human_review: true }, { human_escalation_required: true }, { urgency_flag: true }] })
+db.agent_decision_logs.find({ $or: [{ decision: { $in: ["urgent_escalation", "human_review"] } }, { outcome: "escalated_human" }, { requires_human_review: true }] })
+```

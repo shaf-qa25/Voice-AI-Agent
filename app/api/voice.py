@@ -17,7 +17,11 @@ from app.schemas.voice import (
     TtsRequest,
     VoiceTurnResponse,
 )
+from app.services.decision_memory import DecisionMemoryService
+from app.services.decision_service import DecisionService
 from app.services.intake_flow import get_intake_session_manager, run_intake_turn
+from app.services.mongo_service import MongoDocumentService
+from app.services.postgres_service import PostgresDataService
 from app.services.sarvam_voice import (
     ALLOWED_AUDIO_TYPES,
     MAX_AUDIO_BYTES,
@@ -189,13 +193,24 @@ async def run_voice_v2_turn(
         _raise_for_sarvam_error(exc)
 
     if visit_id is None:
+        pg = PostgresDataService(db)
+        mongo = MongoDocumentService()
+        dec_mem = DecisionMemoryService(
+            decision_service=DecisionService(),
+            postgres_service=pg,
+            mongo_service=mongo,
+        )
         intake_session = get_intake_session_manager().get_or_create(cleaned_session_id)
         intake_data = run_intake_turn(
             intake_session,
             raw_message=stt_result.transcript,
+            message_id=cleaned_message_id,
             reference_date=parsed_ref_date,
             rag_service=RAGService(),
             db_session=db,
+            postgres_service=pg,
+            mongo_service=mongo,
+            decision_memory=dec_mem,
         )
         workflow_response = WorkflowV2TurnResponse(**intake_data)
     else:

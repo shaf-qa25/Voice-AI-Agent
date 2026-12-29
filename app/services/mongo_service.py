@@ -49,13 +49,15 @@ class MongoDocumentService:
         *,
         call_id: str,
         message_id: str,
-        visit_id: int,
-        customer_id: int,
+        visit_id: int | None = None,
+        customer_id: int | None = None,
         role: str,
         content: str,
         timestamp: datetime | None = None,
         language: str | None = None,
         detected_intent: str | None = None,
+        final_outcome: str | None = None,
+        requires_human_review: bool | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """Idempotently persist one conversation message in ``call_transcripts``.
@@ -71,9 +73,9 @@ class MongoDocumentService:
         clean_message_id = message_id.strip() if isinstance(message_id, str) else ""
         if not clean_message_id:
             raise ValueError("message_id must be a non-empty string.")
-        if isinstance(visit_id, bool) or not isinstance(visit_id, int) or visit_id <= 0:
+        if visit_id is not None and (isinstance(visit_id, bool) or not isinstance(visit_id, int) or visit_id <= 0):
             raise ValueError("visit_id must be a positive integer.")
-        if isinstance(customer_id, bool) or not isinstance(customer_id, int) or customer_id <= 0:
+        if customer_id is not None and (isinstance(customer_id, bool) or not isinstance(customer_id, int) or customer_id <= 0):
             raise ValueError("customer_id must be a positive integer.")
         if role not in _VALID_ROLES:
             raise ValueError("role must be one of: agent, customer, system.")
@@ -93,6 +95,10 @@ class MongoDocumentService:
             "detected_intent": detected_intent,
             "metadata": dict(metadata) if metadata is not None else {},
         }
+        if final_outcome is not None:
+            doc["final_outcome"] = final_outcome
+        if requires_human_review is not None:
+            doc["requires_human_review"] = bool(requires_human_review)
 
         try:
             result = get_call_transcripts_collection().update_one(
@@ -172,13 +178,14 @@ class MongoDocumentService:
         *,
         call_id: str,
         snapshot_id: str,
-        visit_id: int,
-        customer_id: int,
+        visit_id: int | None = None,
+        customer_id: int | None = None,
         turn_number: int,
         payload: dict[str, Any],
+        agent_name: str = "detail_agent_v2",
         timestamp: datetime | None = None,
     ) -> dict[str, Any] | None:
-        """Idempotently save a v2 Detail Agent snapshot in ``extracted_details``.
+        """Idempotently save a Detail Agent or Fresh Intake snapshot in ``extracted_details``.
 
         Uses an upsert keyed on ``(call_id, snapshot_id)`` with ``$setOnInsert``
         so duplicate deliveries never overwrite or duplicate records. For strong
@@ -191,9 +198,9 @@ class MongoDocumentService:
         clean_snapshot_id = snapshot_id.strip() if isinstance(snapshot_id, str) else ""
         if not clean_snapshot_id:
             raise ValueError("snapshot_id must be a non-empty string.")
-        if isinstance(visit_id, bool) or not isinstance(visit_id, int) or visit_id <= 0:
+        if visit_id is not None and (isinstance(visit_id, bool) or not isinstance(visit_id, int) or visit_id <= 0):
             raise ValueError("visit_id must be a positive integer.")
-        if isinstance(customer_id, bool) or not isinstance(customer_id, int) or customer_id <= 0:
+        if customer_id is not None and (isinstance(customer_id, bool) or not isinstance(customer_id, int) or customer_id <= 0):
             raise ValueError("customer_id must be a positive integer.")
         if isinstance(turn_number, bool) or not isinstance(turn_number, int) or turn_number <= 0:
             raise ValueError("turn_number must be a positive integer.")
@@ -206,7 +213,7 @@ class MongoDocumentService:
             "visit_id": visit_id,
             "customer_id": customer_id,
             "turn_number": turn_number,
-            "agent_name": "detail_agent_v2",
+            "agent_name": agent_name,
             "created_at": ts,
         }
 
@@ -224,6 +231,25 @@ class MongoDocumentService:
             }
         except (PyMongoError, ValueError) as exc:
             logger.warning("MongoDB save_detail_snapshot skipped (%s).", type(exc).__name__)
+            return None
+
+    def get_latest_intake_snapshot(self, call_id: str) -> dict[str, Any] | None:
+        """Return the latest fresh conversational intake snapshot for ``call_id``."""
+        clean_call_id = call_id.strip() if isinstance(call_id, str) else ""
+        if not clean_call_id:
+            raise ValueError("call_id must be a non-empty string.")
+
+        try:
+            doc = (
+                get_extracted_details_collection()
+                .find_one(
+                    {"call_id": clean_call_id, "agent_name": "fresh_intake_v2"},
+                    sort=[("turn_number", DESCENDING), ("created_at", DESCENDING)],
+                )
+            )
+            return _serialize_doc(doc) if isinstance(doc, dict) else None
+        except (PyMongoError, ValueError) as exc:
+            logger.warning("MongoDB latest intake snapshot lookup skipped (%s).", type(exc).__name__)
             return None
 
     def get_latest_detail_snapshot(self, call_id: str) -> dict[str, Any] | None:
@@ -263,12 +289,13 @@ class MongoDocumentService:
         *,
         call_id: str,
         decision_id: str,
-        visit_id: int,
-        customer_id: int,
+        visit_id: int | None = None,
+        customer_id: int | None = None,
         payload: dict[str, Any],
+        agent_name: str = "decision_agent_v2",
         timestamp: datetime | None = None,
     ) -> dict[str, Any] | None:
-        """Idempotently persist a v2 Decision Agent log in ``agent_decision_logs``.
+        """Idempotently persist a Decision Agent or escalation log in ``agent_decision_logs``.
 
         Uses an upsert keyed on ``(call_id, decision_id)`` with ``$setOnInsert``
         and ``agent_name='decision_agent_v2'``. For strong concurrency safety,
@@ -280,9 +307,9 @@ class MongoDocumentService:
         clean_decision_id = decision_id.strip() if isinstance(decision_id, str) else ""
         if not clean_decision_id:
             raise ValueError("decision_id must be a non-empty string.")
-        if isinstance(visit_id, bool) or not isinstance(visit_id, int) or visit_id <= 0:
+        if visit_id is not None and (isinstance(visit_id, bool) or not isinstance(visit_id, int) or visit_id <= 0):
             raise ValueError("visit_id must be a positive integer.")
-        if isinstance(customer_id, bool) or not isinstance(customer_id, int) or customer_id <= 0:
+        if customer_id is not None and (isinstance(customer_id, bool) or not isinstance(customer_id, int) or customer_id <= 0):
             raise ValueError("customer_id must be a positive integer.")
 
         ts = timestamp or datetime.now(timezone.utc)
@@ -292,7 +319,7 @@ class MongoDocumentService:
             "decision_id": clean_decision_id,
             "visit_id": visit_id,
             "customer_id": customer_id,
-            "agent_name": "decision_agent_v2",
+            "agent_name": agent_name,
             "created_at": ts,
         }
 
